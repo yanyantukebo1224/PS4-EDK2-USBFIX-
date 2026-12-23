@@ -158,38 +158,6 @@ STATIC UINT64 mHvBugRip[8];
 STATIC UINT64 HvGva (UINT64 Cr3, UINT64 Va);
 
 
-/**
-  Give xHCI #1 the interrupt semantics its guest driver expects.
-
-  The guest sees a PCI MSI capability on 00:14.7 and runs the controller in
-  MSI mode, where the xHC clears Interrupt Pending (IMAN.IP) by itself each
-  time it sends the message - an MSI driver never writes IP.  On this
-  southbridge the function's own MSI stays off: the glue (00:14.4) turns the
-  interrupter's pending line into its message, on the rising edge.  IP is
-  therefore never cleared, the line never falls, and after the very first
-  interrupt nothing arrives any more (Linux' xhci handler clears IP itself,
-  as it does for every non-MSI controller).
-
-  Do what the xHC would have done: when the guest finishes an interrupt by
-  moving the Event Ring Dequeue Pointer (which also clears Event Handler
-  Busy), clear IP first.  Events still queued after that update raise IP -
-  and the glue's message - again.
-**/
-STATIC
-VOID
-HvXhcAckIp (
-  IN UINT64  Base,
-  IN UINT64  Off
-  )
-{
-  UINT32           Rts   = *(volatile UINT32 *)(UINTN)(Base + 0x18) & ~0x1FU;   // RTSOFF
-  volatile UINT32  *Iman = (volatile UINT32 *)(UINTN)(Base + Rts + 0x20);        // interrupter 0
-
-  if (Off == (UINT64)Rts + 0x20 + 0x18) {              // ERDP, low half
-    *Iman = (*Iman & 2) | 1;                           // keep IE, write 1 to clear IP
-  }
-}
-
 /** 8-bit register operand: without REX, 4..7 are AH/CH/DH/BH **/
 STATIC
 UINT8 *
@@ -539,7 +507,6 @@ HvXhcAccess (
     } else if (Tpm) {
       HvTpmMmioWrite ((UINT32)(Gpa - HV_TPM_CRB_GPA), Size, V);
     } else {
-      HvXhcAckIp (Gpa & ~0xFFFULL, Off);
       switch (Size) {
         case 1:  *(volatile UINT8 *)M  = (UINT8)V;  break;
         case 2:  *(volatile UINT16 *)M = (UINT16)V; break;

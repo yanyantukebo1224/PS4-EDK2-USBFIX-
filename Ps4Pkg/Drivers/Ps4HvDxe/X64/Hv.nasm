@@ -651,12 +651,38 @@ HvLoop:
     mov     [rel HvMsiCfg], eax
     cmp     eax, 0x8000A700
     jne     .msi_glue
-    ; 14.7 (xHCI #1): keep the guest's message (address low, data) for the
-    ; interrupt watchdog (HvXhc.c), with or without a glue to mirror it into
-    ; (where the MSI capability's address and data sit: HvXhcMsiOff, found by Ps4HvDxe.c)
+    ; 14.7 (xHCI #1): track the guest-visible MSI Enable bit separately
+    ; from the cached message.  The guest may update the control word with
+    ; byte/word writes or as part of the aligned capability dword.
+    ; A 16-bit write starts at cap+2; a 32-bit write starts at cap.
+    mov     edx, r13d
+    and     edx, 0xFC
+    add     edx, r12d                       ; absolute config-space byte offset
+    movzx   ecx, byte [rel ASM_PFX(HvXhcMsiOff)]
+    sub     ecx, 2                          ; MSI control word (capability + 2)
+    cmp     edx, ecx
+    je      .msi_xhc_ctrl_low
+    sub     ecx, 2                          ; aligned dword containing control[15:0]
+    cmp     edx, ecx
+    jne     .msi_xhc_check_enable
+    bt      qword [rsi + V_RAX], 16         ; dword write: MSI Enable is bit 16
+    jnc     .msi_xhc_set_disabled
+    jmp     .msi_xhc_set_enabled
+.msi_xhc_ctrl_low:
+    bt      qword [rsi + V_RAX], 0          ; word/byte write at control low byte
+    jnc     .msi_xhc_set_disabled
+.msi_xhc_set_enabled:
+    mov     dword [rel HvXhcMsiEnabled], 1
+    jmp     .msi_xhc_check_enable
+.msi_xhc_set_disabled:
+    mov     dword [rel HvXhcMsiEnabled], 0
+.msi_xhc_check_enable:
+    cmp     dword [rel HvXhcMsiEnabled], 0
+    je      .msi_xhc_disabled
+    ; Read back the address-low and data registers after the guest's write.
     mov     dx, 0xCF8
-    movzx   r8d, byte [rel ASM_PFX(HvXhcMsiOff)]
-    or      eax, r8d
+    movzx   eax, byte [rel ASM_PFX(HvXhcMsiOff)]
+    or      eax, 0x8000A700
     out     dx, eax
     mov     dx, 0xCFC
     in      eax, dx
@@ -670,6 +696,11 @@ HvLoop:
     shl     rax, 32
     or      rax, r8
     mov     [rel ASM_PFX(HvXhcMsi)], rax
+    jmp     .msi_xhc_restore
+.msi_xhc_disabled:
+    xor     eax, eax
+    mov     [rel ASM_PFX(HvXhcMsi)], rax
+.msi_xhc_restore:
     mov     eax, [rel ASM_PFX(HvCf8)]
     mov     dx, 0xCF8
     out     dx, eax
@@ -1145,6 +1176,7 @@ ASM_PFX(HvBar14Probe): times 48 dd 0
     align 8
 ASM_PFX(HvGlueMsi):   dq 0
 ASM_PFX(HvXhcMsi):    dq 0                   ; 14.7's MSI as the guest set it: data << 32 | address low
+HvXhcMsiEnabled:      dd 0                   ; guest-visible PCI MSI Enable bit
 ASM_PFX(HvXhcMsiOff): db 0x54, 0x5C            ; 14.7's MSI address low and data in config space (Belize; patched)
 ASM_PFX(HvXhcPmOff):  db 0x44                  ; 14.7's power control register in config space (Belize; patched)
 ASM_PFX(HvUart):      dq 0xD0340000            ; console UART (Ps4SbGetUartBase, patched by Ps4HvDxe)
