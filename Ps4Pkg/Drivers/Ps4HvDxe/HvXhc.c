@@ -32,6 +32,7 @@ volatile UINT64  *gHvXhcMsi;                   // HvXhcMsi in the running blob (
 STATIC volatile UINT32  mLock;
 STATIC UINT64           mNext;                 // next look (TSC)
 STATIC UINT64           mSince;                // IP first seen set at this look, 0: clear
+STATIC BOOLEAN          mKicked;               // one MSI already sent for the current IP assertion
 STATIC UINT32           mIman;                 // offset of interrupter 0's IMAN from BAR0, 0: not read yet
 UINT64                  gHvXhcKicks;           // interrupts sent by the watchdog
 
@@ -130,7 +131,8 @@ HvXhcWatch (
   mNext = Now + gHvTscPerSec / 10000;
   Msi   = *gHvXhcMsi;
   if (Msi == 0) {
-    mSince = 0;
+    mSince  = 0;
+    mKicked = FALSE;
     __sync_lock_release (&mLock);
     return;                                    // the OS has not set up the message yet
   }
@@ -138,21 +140,24 @@ HvXhcWatch (
   Addr = (UINT32)Msi;
   Data = (UINT32)(Msi >> 32);
   if (!HvXhcMsiValid (Addr, Data)) {
-    mSince = 0;
+    mSince  = 0;
+    mKicked = FALSE;
     __sync_lock_release (&mLock);
     return;
   }
 
   CapLength = *(volatile UINT8 *)(UINTN)mHvXhcPage;
   if ((CapLength < 0x20) || (CapLength > 0xFC) || ((CapLength & 3) != 0)) {
-    mSince = 0;
+    mSince  = 0;
+    mKicked = FALSE;
     __sync_lock_release (&mLock);
     return;
   }
 
   Usbcmd = *(volatile UINT32 *)(UINTN)(mHvXhcPage + CapLength);
   if ((Usbcmd == 0xFFFFFFFF) || ((Usbcmd & 5) != 5)) {  // controller running and global interrupts enabled
-    mSince = 0;
+    mSince  = 0;
+    mKicked = FALSE;
     __sync_lock_release (&mLock);
     return;
   }
@@ -162,7 +167,8 @@ HvXhcWatch (
     // Baikal exposes a 4 MiB BAR0.  Reject an invalid runtime-register offset
     // instead of probing beyond the xHCI register window.
     if ((Rts == 0) || (Rts > 0x3FFFC0U)) {
-      mSince = 0;
+      mSince  = 0;
+      mKicked = FALSE;
       __sync_lock_release (&mLock);
       return;
     }
@@ -172,7 +178,15 @@ HvXhcWatch (
 
   ImanReg = (volatile UINT32 *)(UINTN)(mHvXhcPage + mIman);
   Iman    = *ImanReg;
-  if ((Iman == 0xFFFFFFFF) || ((Iman & 3) != 3)) { // gone, or not (IP and IE)
+  if ((Iman == 0xFFFFFFFF) || ((Iman & BIT1) == 0)) { // gone, or IP cleared
+    mSince  = 0;
+    mKicked = FALSE;                         // a new IP assertion may be delivered
+  } else if ((Iman & BIT0) == 0) {             // IP set, but this interrupter is disabled
+    mSince  = 0;
+    mKicked = FALSE;
+  } else if (mKicked) {
+    // The current IP assertion has already generated an MSI.  Do not flood
+    // the guest while its ISR is delayed; wait until hardware/guest clears IP.
     mSince = 0;
   } else if (mSince == 0) {
     mSince = Now;
@@ -194,7 +208,8 @@ HvXhcWatch (
     }
 
     Kick (Addr, Data);
-    mSince = 0;                                 // next pending event starts a fresh interval
+    mKicked = TRUE;                             // one kick per IP assertion; wait for IP to clear
+    mSince  = 0;
   }
 
   __sync_lock_release (&mLock);
