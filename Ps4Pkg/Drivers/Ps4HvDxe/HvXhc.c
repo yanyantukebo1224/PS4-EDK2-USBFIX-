@@ -34,6 +34,7 @@ STATIC UINT64           mNext;                 // next look (TSC)
 STATIC UINT64           mSince;                // IP first seen set at this look, 0: clear
 STATIC BOOLEAN          mKicked;               // one MSI already sent for the current IP assertion
 STATIC UINT32           mIman;                 // offset of interrupter 0's IMAN from BAR0, 0: not read yet
+STATIC UINT32           mDiagCount;             // detailed kick diagnostics emitted (first eight only)
 UINT64                  gHvXhcKicks;           // interrupts sent by the watchdog
 
 /**
@@ -114,6 +115,13 @@ HvXhcWatch (
   UINT32           Iman;
   UINT32           Addr;
   UINT32           Data;
+  UINT32           Vec;
+  UINT32           Isr;
+  UINT32           Irr;
+  UINT32           Tpr;
+  UINT32           Ppr;
+  UINT64           Erdp;
+  STATIC UINT64    LastErdp;
   volatile UINT32  *ImanReg;
   volatile UINT32  *Apic = (volatile UINT32 *)(UINTN)LAPIC;
 
@@ -205,10 +213,28 @@ HvXhcWatch (
     (VOID)*ImanReg;                              // flush the posted MMIO write
     __sync_synchronize ();
 
-    if (gHvXhcKicks++ < 8) {
-      HvPuts ("PS4HV xhci: MSI emulated by the watchdog\n");
+    // Capture whether Windows is actually consuming the event ring, and
+    // whether the target vector is pending/in service at the local APIC.
+    // This is deliberately diagnostic-only: it does not change the guest's
+    // ERDP, APIC state, or interrupt delivery.
+    Erdp = *(volatile UINT64 *)(UINTN)(mHvXhcPage + mIman + 0x18);  // ERDP
+    Vec  = Data & 0xFF;
+    Isr  = Apic[0x100 / 4 + (Vec >> 5)];
+    Irr  = Apic[0x200 / 4 + (Vec >> 5)];
+    Tpr  = Apic[0x080 / 4];
+    Ppr  = Apic[0x0A0 / 4];
+    if (mDiagCount++ < 8) {
+      HvPuts ("PS4HV xhci: kick vec="); HvPutHex (Vec, 2);
+      HvPuts (" dst="); HvPutHex ((Addr >> 12) & 0xFF, 2);
+      HvPuts (" iman="); HvPutHex (Iman, 8);
+      HvPuts (" erdp="); HvPutHex (Erdp, 16);
+      HvPuts (" prev="); HvPutHex (LastErdp, 16);
+      HvPuts (" tpr/ppr="); HvPutHex (Tpr, 2); HvPutc ('/'); HvPutHex (Ppr, 2);
+      HvPuts (" isr/irr="); HvPutHex (Isr, 8); HvPutc ('/'); HvPutHex (Irr, 8);
+      HvPutc ('\n');
     }
-
+    LastErdp = Erdp;
+    gHvXhcKicks++;
     Kick (Addr, Data);
     mKicked = TRUE;                             // one kick per IP assertion; wait for IP to clear
     mSince  = 0;
