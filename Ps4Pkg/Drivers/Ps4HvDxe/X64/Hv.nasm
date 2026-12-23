@@ -651,12 +651,24 @@ HvLoop:
     mov     [rel HvMsiCfg], eax
     cmp     eax, 0x8000A700
     jne     .msi_glue
-    ; 14.7 (xHCI #1): keep the guest's message (address low, data) for the
-    ; interrupt watchdog (HvXhc.c), with or without a glue to mirror it into
-    ; (where the MSI capability's address and data sit: HvXhcMsiOff, found by Ps4HvDxe.c)
+    ; 14.7 (xHCI #1): the watchdog may use this message only while the
+    ; guest MSI capability is enabled.  Read the capability control first;
+    ; a disable write invalidates the cached message instead of leaving a
+    ; stale vector/address available to HvXhcWatch().
+    mov     dx, 0xCF8
+    movzx   eax, byte [rel ASM_PFX(HvXhcMsiOff)]
+    sub     eax, 4
+    or      eax, 0x8000A700
+    out     dx, eax
+    mov     dx, 0xCFC
+    in      eax, dx
+    bt      eax, 16                         ; PCI MSI Enable
+    jnc     .msi_xhc_disabled
+    ; Read back the address-low and data registers after the guest's write.
     mov     dx, 0xCF8
     movzx   r8d, byte [rel ASM_PFX(HvXhcMsiOff)]
-    or      eax, r8d
+    or      r8d, 0x8000A700
+    mov     eax, r8d
     out     dx, eax
     mov     dx, 0xCFC
     in      eax, dx
@@ -670,6 +682,11 @@ HvLoop:
     shl     rax, 32
     or      rax, r8
     mov     [rel ASM_PFX(HvXhcMsi)], rax
+    jmp     .msi_xhc_restore
+.msi_xhc_disabled:
+    xor     eax, eax
+    mov     [rel ASM_PFX(HvXhcMsi)], rax
+.msi_xhc_restore:
     mov     eax, [rel ASM_PFX(HvCf8)]
     mov     dx, 0xCF8
     out     dx, eax
