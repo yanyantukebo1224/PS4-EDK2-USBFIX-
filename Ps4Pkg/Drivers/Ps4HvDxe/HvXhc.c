@@ -41,6 +41,26 @@ UINT64                  gHvXhcKicks;           // interrupts sent by the watchdo
   CPU, so the CPU that happens to run this need not be in it.
 **/
 STATIC
+BOOLEAN
+HvXhcMsiValid (
+  IN UINT32  Addr,
+  IN UINT32  Data
+  )
+{
+  UINT32  Dest = (Addr >> 12) & 0xFF;
+  UINT32  Vec  = Data & 0xFF;
+
+  return ((Addr & 0xFFF00000U) == 0xFEE00000U) &&
+         (Vec >= 0x10) &&
+         (((Addr & BIT2) == 0) || (Dest != 0));
+}
+
+/**
+  Deliver the guest's xHCI MSI as a fixed, edge-triggered IPI.
+  The caller validates the message and clears IMAN.IP immediately before
+  this operation, matching the xHC's MSI behavior on working platforms.
+**/
+STATIC
 VOID
 Kick (
   IN UINT32  Addr,
@@ -53,16 +73,12 @@ Kick (
   UINT32           Icr2;
   UINTN            Spin;
 
-  if (((Addr & 0xFFF00000U) != 0xFEE00000U) || (Vec < 0x10)) {
+  if (!HvXhcMsiValid (Addr, Data)) {
     return;
   }
 
   if ((Addr & BIT2) != 0) {                    // logical destination: lowest CPU of the flat set
     UINT32  Id = 0;
-
-    if (Dest == 0) {
-      return;
-    }
 
     while ((Dest & 1) == 0) {
       Dest >>= 1;
@@ -95,9 +111,14 @@ HvXhcWatch (
   VOID
   )
 {
-  UINT64  Now;
-  UINT64  Msi;
-  UINT32  Iman;
+  UINT64           Now;
+  UINT64           Msi;
+  UINT32           Rts;
+  UINT32           Iman;
+  UINT32           Addr;
+  UINT32           Data;
+  volatile UINT32  *ImanReg;
+  volatile UINT32  *Apic = (volatile UINT32 *)(UINTN)LAPIC;
 
   if ((mHvXhcPage == 0) || (gHvXhcMsi == NULL) || (gHvTscPerSec == 0)) {
     return;
@@ -120,22 +141,51 @@ HvXhcWatch (
     return;                                    // the OS has not set up the message yet
   }
 
-  if (mIman == 0) {
-    mIman = (*(volatile UINT32 *)(UINTN)(mHvXhcPage + 0x18) & ~0x1FU) + 0x20;   // RTSOFF + interrupter 0
+  Addr = (UINT32)Msi;
+  Data = (UINT32)(Msi >> 32);
+  if (!HvXhcMsiValid (Addr, Data)) {
+    mSince = 0;
+    __sync_lock_release (&mLock);
+    return;
   }
 
-  Iman = *(volatile UINT32 *)(UINTN)(mHvXhcPage + mIman);
-  if ((Iman == 0xFFFFFFFF) || ((Iman & 3) != 3)) {     // gone, or not (IP and IE)
+  if (mIman == 0) {
+    Rts = *(volatile UINT32 *)(UINTN)(mHvXhcPage + 0x18) & ~0x1FU;  // RTSOFF
+    // Baikal exposes a 4 MiB BAR0.  Reject an invalid runtime-register offset
+    // instead of probing beyond the xHCI register window.
+    if ((Rts == 0) || (Rts > 0x3FFFC0U)) {
+      __sync_lock_release (&mLock);
+      return;
+    }
+
+    mIman = Rts + 0x20;                         // interrupter 0 IMAN
+  }
+
+  ImanReg = (volatile UINT32 *)(UINTN)(mHvXhcPage + mIman);
+  Iman    = *ImanReg;
+  if ((Iman == 0xFFFFFFFF) || ((Iman & 3) != 3)) { // gone, or not (IP and IE)
     mSince = 0;
   } else if (mSince == 0) {
     mSince = Now;
   } else if (Now - mSince >= gHvTscPerSec / 1000) {
-    if (gHvXhcKicks++ < 8) {
-      HvPuts ("PS4HV xhci: interrupt pending without delivery, sent by the watchdog\n");
+    // The xHC clears IP when it emits an MSI.  Baikal's glue never emits it,
+    // so emulate that ordering: clear IP before injecting the guest's vector.
+    // Do not clear IP if the local APIC is still accepting a previous IPI.
+    if ((Apic[0x300 / 4] & BIT12) != 0) {
+      __sync_lock_release (&mLock);
+      return;
     }
 
-    Kick ((UINT32)Msi, (UINT32)(Msi >> 32));
-    mSince = Now;
+    *ImanReg = (Iman & BIT1) | BIT0;             // IMAN.IP is RW1C; preserve IE
+    (VOID)*ImanReg;                              // flush the posted MMIO write
+    __sync_synchronize ();
+
+    if (gHvXhcKicks++ < 8) {
+      HvPuts ("PS4HV xhci: MSI emulated by the watchdog\n");
+    }
+
+    Kick (Addr, Data);
+    mSince = 0;                                 // next pending event starts a fresh interval
   }
 
   __sync_lock_release (&mLock);
