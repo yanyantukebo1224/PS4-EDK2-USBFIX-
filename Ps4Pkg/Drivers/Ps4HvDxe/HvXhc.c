@@ -120,6 +120,7 @@ HvXhcWatch (
   UINT32           Irr;
   UINT32           Tpr;
   UINT32           Ppr;
+  UINT32           ApicId;
   UINT64           Erdp;
   STATIC UINT64    LastErdp;
   volatile UINT32  *ImanReg;
@@ -221,14 +222,16 @@ HvXhcWatch (
     Vec  = Data & 0xFF;
     Isr  = Apic[0x100 / 4 + (Vec >> 5)];
     Irr  = Apic[0x200 / 4 + (Vec >> 5)];
-    Tpr  = Apic[0x080 / 4];
-    Ppr  = Apic[0x0A0 / 4];
+    Tpr    = Apic[0x080 / 4];
+    Ppr    = Apic[0x0A0 / 4];
+    ApicId = Apic[0x020 / 4] >> 24;
     if (mDiagCount++ < 8) {
       HvPuts ("PS4HV xhci: kick vec="); HvPutHex (Vec, 2);
       HvPuts (" dst="); HvPutHex ((Addr >> 12) & 0xFF, 2);
       HvPuts (" iman="); HvPutHex (Iman, 8);
       HvPuts (" erdp="); HvPutHex (Erdp, 16);
       HvPuts (" prev="); HvPutHex (LastErdp, 16);
+      HvPuts (" cpu="); HvPutHex (ApicId, 2);
       HvPuts (" tpr/ppr="); HvPutHex (Tpr, 2); HvPutc ('/'); HvPutHex (Ppr, 2);
       HvPuts (" isr/irr="); HvPutHex (Isr, 8); HvPutc ('/'); HvPutHex (Irr, 8);
       HvPutc ('\n');
