@@ -51,8 +51,10 @@ HvXhcMsiValid (
   UINT32  Vec  = Data & 0xFF;
 
   return ((Addr & 0xFFF00000U) == 0xFEE00000U) &&
+         ((Addr & 0x00000FF3U) == 0) &&          // reserved address bits must be zero
          (Vec >= 0x10) &&
          (((Data >> 8) & 6) == 0) &&             // fixed or lowest-priority delivery only
+         ((((Data >> 8) & 7) != 1) || ((Addr & BIT2) != 0)) && // lowest priority requires logical destination
          (((Addr & BIT2) == 0) || (Dest != 0));
 }
 
