@@ -651,10 +651,9 @@ HvLoop:
     mov     [rel HvMsiCfg], eax
     cmp     eax, 0x8000A700
     jne     .msi_glue
-    ; 14.7 (xHCI #1): track the guest-visible MSI Enable bit separately.
-    ; The physical capability is deliberately disabled later in this handler
-    ; (the Aeolia glue sends the interrupts), so reading its control register
-    ; back here would always report disabled and lose the guest's state.
+    ; 14.7 (xHCI #1): track the guest-visible MSI Enable bit separately
+    ; from the cached message.  The guest may update the control word with
+    ; byte/word writes or as part of the aligned capability dword.
     ; A 16-bit write starts at cap+2; a 32-bit write starts at cap.
     mov     edx, r13d
     and     edx, 0xFC
