@@ -104,8 +104,8 @@ Kick (
 }
 
 /**
-  From HvExitTail.  Looks every 100 us at most; sends the message once IP
-  has been set for 1 ms, and again every 1 ms while it stays set.
+  From HvExitTail.  Looks every 100 us at most; after IP has remained set
+  for 1 ms, emulates one MSI and clears IP before delivering its vector.
 **/
 VOID
 HvXhcWatch (
@@ -171,6 +171,7 @@ HvXhcWatch (
     // Baikal exposes a 4 MiB BAR0.  Reject an invalid runtime-register offset
     // instead of probing beyond the xHCI register window.
     if ((Rts == 0) || (Rts > 0x3FFFC0U)) {
+      mSince = 0;
       __sync_lock_release (&mLock);
       return;
     }
