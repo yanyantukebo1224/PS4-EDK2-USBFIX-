@@ -68,9 +68,11 @@ Kick (
   IN UINT32  Data
   )
 {
-  volatile UINT32  *Apic = (volatile UINT32 *)(UINTN)LAPIC;
-  UINT32           Vec   = Data & 0xFF;
-  UINT32           Dest  = (Addr >> 12) & 0xFF;
+  volatile UINT32  *Apic         = (volatile UINT32 *)(UINTN)LAPIC;
+  UINT32           Vec           = Data & 0xFF;
+  UINT32           Dest          = (Addr >> 12) & 0xFF;
+  UINT32           DeliveryMode  = (Data >> 8) & 7;
+  UINT32           Logical       = ((Addr & BIT2) != 0) ? BIT11 : 0;
   UINT32           Icr2;
   UINTN            Spin;
 
@@ -78,24 +80,14 @@ Kick (
     return;
   }
 
-  if ((Addr & BIT2) != 0) {                    // logical destination: lowest CPU of the flat set
-    UINT32  Id = 0;
-
-    while ((Dest & 1) == 0) {
-      Dest >>= 1;
-      Id++;
-    }
-
-    Dest = Id;
-  }
-
   for (Spin = 0; (Spin < 100000) && ((Apic[0x300 / 4] & BIT12) != 0); Spin++) {
   }
 
-  // the destination register is the guest's: put its value back afterwards
+  // Preserve the MSI's destination mode and delivery mode, as WinFour does.
+  // The destination register belongs to this CPU: restore it after the send.
   Icr2            = Apic[0x310 / 4];
   Apic[0x310 / 4] = Dest << 24;
-  Apic[0x300 / 4] = Vec;                       // fixed, physical, edge
+  Apic[0x300 / 4] = Vec | (DeliveryMode << 8) | Logical | BIT14;
 
   for (Spin = 0; (Spin < 100000) && ((Apic[0x300 / 4] & BIT12) != 0); Spin++) {
   }
