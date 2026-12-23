@@ -1176,7 +1176,7 @@ ASM_PFX(HvBar14Probe): times 48 dd 0
     align 8
 ASM_PFX(HvGlueMsi):   dq 0
 ASM_PFX(HvXhcMsi):    dq 0                   ; 14.7's MSI as the guest set it: data << 32 | address low
-HvXhcMsiEnabled:      dd 0                   ; guest-visible PCI MSI Enable bit (hardware copy stays off)
+HvXhcMsiEnabled:      dd 0                   ; guest-visible PCI MSI Enable bit
 ASM_PFX(HvXhcMsiOff): db 0x54, 0x5C            ; 14.7's MSI address low and data in config space (Belize; patched)
 ASM_PFX(HvXhcPmOff):  db 0x44                  ; 14.7's power control register in config space (Belize; patched)
 ASM_PFX(HvUart):      dq 0xD0340000            ; console UART (Ps4SbGetUartBase, patched by Ps4HvDxe)
