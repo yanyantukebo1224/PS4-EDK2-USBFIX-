@@ -5,10 +5,10 @@ name: build
 # GitHub release; 42EDK II's "Update from network" downloads ps4-uefi.bin from
 # releases/latest/download/.
 
-# Started by hand only (firmware.yml, on GitHub's own machines, makes the releases).
-# No pull_request trigger on purpose: the jobs run on our self-hosted runners, and on a
-# public repository a fork's pull request would run its code on those machines.
+# Runs only on GitHub-hosted runners; no dedicated runner machine or shared local disk is required.
 on:
+  push:
+    branches: [fix/baikal-xhci-msi-ack]
   workflow_dispatch:
     inputs:
       gpu_kernel_only:
@@ -52,7 +52,7 @@ env:
 
 jobs:
   scope:
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     outputs:
       pkg: ${{ steps.select.outputs.pkg }}
     steps:
@@ -85,7 +85,7 @@ jobs:
     environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     permissions:
       contents: write
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -236,17 +236,19 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/app-$GITHUB_RUN_ID.pem"
 
-      - name: Verify and stage signed application
+      - name: Verify signed application
         run: |
           channel=stable
           if [[ "$REPEAT_UPDATE" == 1 ]]; then channel="update-test-$GITHUB_RUN_NUMBER"; fi
           bash 4edk2/tests/manager.sh out "$channel"
           cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
-          STAGE="$HOME/artifacts/ps4-edk2/${{ github.run_id }}"
-          mkdir -p "$STAGE"
-          cp -a * "$STAGE/"
-          if [[ "$PKG_ONLY" != true ]]; then ln -sfn "$STAGE" "$HOME/artifacts/ps4-edk2/latest"; fi
-          find "$HOME/artifacts/ps4-edk2" -mindepth 1 -maxdepth 1 -type d -mtime +3 -exec rm -rf {} + 2>/dev/null || true
+      - name: Upload Linux build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-build
+          path: out/*
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Publish isolated update test
         if: env.REPEAT_UPDATE == '1'
@@ -263,7 +265,7 @@ jobs:
   gpu:
     # also in every release (a v* tag): the GPU driver belongs in the driver packages
     if: inputs.gpu_only || inputs.gpu_kernel_only || github.ref_type == 'tag'
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     permissions:
       # the package goes to the Windows job through a draft release (see "Hand over")
       contents: write
@@ -317,7 +319,7 @@ jobs:
     # SiPolicy.p7b is signed offline and committed as tools/cks/SiPolicy.p7b.
     # ps4gpu uses a separate Linux build with Mesa, DXVK and vkd3d-proton.
     environment: ${{ (github.ref_type == 'tag' || inputs.cks) && 'release' || '' }}
-    runs-on: [self-hosted, Windows]
+    runs-on: windows-2022
     env:
       WDK_VER: 10.0.26100.6584
       CKS: ${{ ((startsWith(github.ref, 'refs/tags/v') && vars.CKS_RELEASE == 'true') || inputs.cks) && '1' || '' }}
@@ -502,23 +504,19 @@ jobs:
           }
           [IO.File]::WriteAllText("$PWD/out/SHA256SUMS-windows", ($sums -join "`n") + "`n")
 
-      # The account's artifact storage is full: the build stays on the runner PC (C:\ps4-builds\<run id>),
-      # and the release-windows job attaches it to the release from there
-      - name: Keep on the runner
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $D = "C:\ps4-builds\$env:GITHUB_RUN_ID"
-          Remove-Item $D -Recurse -Force -ErrorAction SilentlyContinue
-          New-Item $D -ItemType Directory -Force | Out-Null
-          Copy-Item out/*.zip, out/SHA256SUMS-windows $D
-          Get-ChildItem $D | Format-Table Name, Length -AutoSize
+      - name: Upload Windows driver packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-drivers
+          path: out/*
+          if-no-files-found: error
+          retention-days: 1
 
   # Run Slint build scripts on Linux and stage the Windows exe alongside the firmware.
   dashboard:
     needs: [scope, build]
     if: always() && !cancelled() && !inputs.gpu_only && needs.scope.result == 'success' && (inputs.dashboard_only || (needs.build.result == 'success' && needs.scope.outputs.pkg != 'true'))
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -539,11 +537,17 @@ jobs:
           cargo +1.100.1 build --release --locked --target x86_64-pc-windows-gnu
           exe=target/x86_64-pc-windows-gnu/release/ps4-dashboard.exe
           /usr/bin/python3 check_exe.py "$exe"
-          stage="$HOME/artifacts/ps4-edk2/$GITHUB_RUN_ID"
-          mkdir -p "$stage"
-          cp "$exe" "$stage/42EDK2-Dashboard.exe"
-          cd "$stage"
+          mkdir -p out
+          cp "$exe" out/42EDK2-Dashboard.exe
+          cd out
           sha256sum 42EDK2-Dashboard.exe | tee SHA256SUMS-dashboard
+      - name: Upload dashboard
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard
+          path: windows/dashboard/out/*
+          if-no-files-found: error
+          retention-days: 1
 
   release:
     if: >-
@@ -552,47 +556,26 @@ jobs:
     needs: [build, windows-drivers, dashboard]
     permissions:
       contents: write
-    runs-on: [self-hosted, Linux]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Download all build outputs
+        uses: actions/download-artifact@v4
         with:
-          clean: true
+          path: release-assets
+          merge-multiple: true
+      - name: Verify release payload
+        run: |
+          set -euo pipefail
+          test -s release-assets/ps4-uefi.bin
+          compgen -G 'release-assets/*.pkg' >/dev/null
+          test -s release-assets/PS4-Windows-Drivers.zip
+          test -s release-assets/42EDK2-Dashboard.exe
+          (cd release-assets && sha256sum -c SHA256SUMS && sha256sum -c SHA256SUMS-windows && sha256sum -c SHA256SUMS-dashboard)
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          command -v gh >/dev/null || (sudo apt-get update && sudo apt-get install -y gh)
-          rm -rf dl && mkdir -p dl
-          cp -a "$HOME/artifacts/ps4-edk2/${{ github.run_id }}"/* dl/
-          # the Windows packages (and SHA256SUMS-windows) are attached by release-windows
           notes=docs/release-notes/${GITHUB_REF_NAME}.md
           [ -f "$notes" ] || notes=/dev/null
-          gh release create "$GITHUB_REF_NAME" dl/* --title "PS4-EDK2 $GITHUB_REF_NAME" --notes-file "$notes"
-
-  release-windows:
-    if: always() && !cancelled() && needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/v')
-    needs: [release]
-    permissions:
-      contents: write
-    runs-on: [self-hosted, Windows]
-    steps:
-      - name: Attach the Windows packages
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          $D = "C:\ps4-builds\$env:GITHUB_RUN_ID"
-          $h = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
-          $rel = Invoke-RestMethod -Headers $h "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$env:GITHUB_REF_NAME"
-          foreach ($f in Get-ChildItem $D -File) {
-              $old = $rel.assets | Where-Object name -eq $f.Name
-              if ($old) { Invoke-RestMethod -Method Delete -Headers $h $old.url | Out-Null }
-              $u = "https://uploads.github.com/repos/$env:GITHUB_REPOSITORY/releases/$($rel.id)/assets?name=$($f.Name)"
-              # curl.exe: PowerShell 5.1's Invoke-RestMethod drops large uploads ("connection was closed")
-              & curl.exe -sS --fail --retry 5 --retry-all-errors -X POST -H "Authorization: Bearer $env:GH_TOKEN" `
-                  -H 'Content-Type: application/octet-stream' --data-binary "@$($f.FullName)" $u -o NUL
-              if ($LASTEXITCODE) { throw "upload of $($f.Name) failed ($LASTEXITCODE)" }
-              "attached $($f.Name) ($($f.Length) bytes)"
-          }
+          gh release create "$GITHUB_REF_NAME" release-assets/* --title "PS4-EDK2 $GITHUB_REF_NAME" --notes-file "$notes"
