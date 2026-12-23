@@ -52,6 +52,7 @@ HvXhcMsiValid (
 
   return ((Addr & 0xFFF00000U) == 0xFEE00000U) &&
          (Vec >= 0x10) &&
+         (((Data >> 8) & 6) == 0) &&             // fixed or lowest-priority delivery only
          (((Addr & BIT2) == 0) || (Dest != 0));
 }
 
@@ -114,6 +115,8 @@ HvXhcWatch (
   UINT64           Now;
   UINT64           Msi;
   UINT32           Rts;
+  UINT32           CapLength;
+  UINT32           Usbcmd;
   UINT32           Iman;
   UINT32           Addr;
   UINT32           Data;
@@ -144,6 +147,20 @@ HvXhcWatch (
   Addr = (UINT32)Msi;
   Data = (UINT32)(Msi >> 32);
   if (!HvXhcMsiValid (Addr, Data)) {
+    mSince = 0;
+    __sync_lock_release (&mLock);
+    return;
+  }
+
+  CapLength = *(volatile UINT8 *)(UINTN)mHvXhcPage;
+  if ((CapLength < 0x20) || (CapLength > 0xFC) || ((CapLength & 3) != 0)) {
+    mSince = 0;
+    __sync_lock_release (&mLock);
+    return;
+  }
+
+  Usbcmd = *(volatile UINT32 *)(UINTN)(mHvXhcPage + CapLength);
+  if ((Usbcmd == 0xFFFFFFFF) || ((Usbcmd & 5) != 5)) {  // controller running and global interrupts enabled
     mSince = 0;
     __sync_lock_release (&mLock);
     return;
