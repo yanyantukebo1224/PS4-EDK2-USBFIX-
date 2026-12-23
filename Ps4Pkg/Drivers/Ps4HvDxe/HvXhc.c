@@ -36,9 +36,8 @@ STATIC UINT32           mIman;                 // offset of interrupter 0's IMAN
 UINT64                  gHvXhcKicks;           // interrupts sent by the watchdog
 
 /**
-  Send the guest's xHCI message as an IPI.  The destination is the
-  message's: a physical APIC ID, or for a logical (flat) set its lowest
-  CPU, so the CPU that happens to run this need not be in it.
+  Send the guest's xHCI MSI as an IPI, preserving its delivery and
+  destination modes.  The CPU running this watchdog need not be the target.
 **/
 STATIC
 BOOLEAN
